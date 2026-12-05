@@ -9,12 +9,12 @@ WORKDIR /app
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml uv.lock README.md ./
 COPY data ./data
 COPY src ./src
 
-RUN uv sync --no-dev
+RUN uv sync --locked --no-dev
 
 EXPOSE 8000
 
-CMD ["sh", "-c", "exec uv run uvicorn medipass.adapters.api_server:app --host 0.0.0.0 --port \"$PORT\""]
+CMD ["sh", "-c", "exec /app/.venv/bin/uvicorn medipass.adapters.api_server:app --host 0.0.0.0 --port \"$PORT\""]
