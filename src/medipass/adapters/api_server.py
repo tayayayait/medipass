@@ -8,6 +8,7 @@ from typing import Literal
 from fastapi import FastAPI, File, Form, Query, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
+from starlette.routing import Route
 
 from medipass import __version__
 from medipass.adapters.mcp_server import mcp
@@ -31,7 +32,12 @@ from medipass.core.silson_engine import optimize_bundle_claim, simulate_silson_c
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
-mcp_asgi_app = mcp.http_app(path="/", stateless_http=True)
+mcp_asgi_app = mcp.http_app(path="/mcp", stateless_http=True)
+# Keep both MCP URLs on the same transport and lifespan without HTTP redirects.
+mcp_transport_route = next(
+    route for route in mcp_asgi_app.routes if isinstance(route, Route) and route.path == "/mcp"
+)
+mcp_asgi_app.add_route("/mcp/", mcp_transport_route.endpoint, methods=mcp_transport_route.methods)
 
 app = FastAPI(
     title="병원비패스 (MediPass) API & Remote MCP Server",
@@ -43,7 +49,8 @@ app = FastAPI(
     lifespan=mcp_asgi_app.lifespan,
 )
 
-app.mount("/mcp", mcp_asgi_app)
+app.router.add_route("/mcp", mcp_asgi_app, include_in_schema=False)
+app.router.add_route("/mcp/", mcp_asgi_app, include_in_schema=False)
 
 
 class FullPrecheckRequest(BaseModel):

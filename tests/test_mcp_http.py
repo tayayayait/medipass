@@ -5,9 +5,34 @@ from __future__ import annotations
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 from fastmcp import Client
 
+from medipass.adapters.api_server import app
 from medipass.adapters.mcp_server import mcp
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+def test_http_mcp_initializes_without_redirect(path: str) -> None:
+    """빌더의 /mcp와 기존 /mcp/ 주소가 MCP 요청을 직접 받는다."""
+    with TestClient(app, follow_redirects=False) as client:
+        response = client.post(
+            path,
+            headers={"Accept": "application/json, text/event-stream"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "medipass-http-test", "version": "1.0"},
+                },
+            },
+        )
+
+    assert response.status_code == 200
+    assert '"serverInfo"' in response.text
 
 
 @pytest.mark.asyncio
