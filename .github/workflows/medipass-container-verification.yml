@@ -1,0 +1,98 @@
+name: MediPass container verification
+
+on:
+  push:
+    branches:
+      - codex/mcp-container-check-85695f1
+
+permissions: {}
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the tested commit
+        run: |
+          git init .
+          git fetch --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+
+      - name: Build the submitted Dockerfile
+        run: docker build --progress=plain --tag medipass:review .
+
+      - name: Start without API credentials or external network
+        run: |
+          docker run --detach --network none --env APP_ENV=production --name medipass-check medipass:review
+          for attempt in {1..40}; do
+            if [ "$(docker inspect --format '{{.State.Running}}' medipass-check)" != true ]; then
+              echo "::error file=Dockerfile,title=MediPass startup::Container exited before /healthz was ready."
+              exit 1
+            fi
+            if docker exec medipass-check python -c 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8000/healthz", timeout=1).read()' >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error file=Dockerfile,title=MediPass startup::Port 8000 did not become ready."
+          exit 1
+
+      - name: Initialize MCP and fetch all seven tools
+        run: |
+          docker exec -i medipass-check /app/.venv/bin/python - <<'PY'
+          import json
+          from urllib.request import Request, urlopen
+
+          base = "http://127.0.0.1:8000"
+          with urlopen(base + "/healthz", timeout=5) as response:
+              health = json.load(response)
+          assert health["status"] == "ok" and health["catalog_sqlite_ready"] and health["regions_json_ready"]
+          assert not any(health["configured_apis"].get(key) for key in (
+              "hira_data_go_kr", "naver_maps_ncp", "gemini_ai", "kakao_local_fallback", "vworld_fallback"
+          ))
+
+          headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+          def rpc(path, method, params, request_id):
+              body = json.dumps({
+                  "jsonrpc": "2.0", "id": request_id, "method": method, "params": params
+              }).encode()
+              endpoint = base + path
+              with urlopen(Request(endpoint, data=body, headers=headers), timeout=5) as response:
+                  assert response.status == 200 and response.geturl() == endpoint
+                  content = response.read().decode()
+                  if response.headers.get_content_type() == "text/event-stream":
+                      content = next(line.removeprefix("data: ").strip()
+                                     for line in content.splitlines() if line.startswith("data: "))
+              return json.loads(content)["result"]
+
+          for path in ("/mcp", "/mcp/"):
+              initialized = rpc(path, "initialize", {
+                  "protocolVersion": "2025-03-26", "capabilities": {},
+                  "clientInfo": {"name": "builder-smoke-test", "version": "1.0"},
+              }, 1)
+              assert initialized["serverInfo"]
+              headers["MCP-Protocol-Version"] = initialized["protocolVersion"]
+              tools = rpc(path, "tools/list", {}, 2)["tools"]
+              expected = {
+                  "medipass_resolve_location", "medipass_search_nonpayment_prices",
+                  "medipass_inspect_hospital_quality", "medipass_simulate_silson_claim",
+                  "medipass_run_full_check", "medipass_optimize_bundle_claim",
+                  "medipass_audit_hospital_quote",
+              }
+              assert {tool["name"] for tool in tools} == expected
+              print(path + ": initialized and listed 7 tools")
+          PY
+          echo "::notice file=Dockerfile,title=MediPass MCP verified::Port 8000, operational without network or secrets, seven tools returned from both MCP paths."
+
+      - name: Capture container startup log
+        if: always()
+        run: |
+          if docker inspect medipass-check >/dev/null 2>&1; then
+            docker logs medipass-check 2>&1 | tee /tmp/medipass-startup.log
+            startup_error="$(grep -m1 -Ei 'failed to download|error:|modulenotfounderror' /tmp/medipass-startup.log || true)"
+            if [ -n "$startup_error" ]; then
+              printf '::error file=Dockerfile,title=MediPass startup log::%s\n' "$startup_error"
+            fi
+            docker rm --force medipass-check >/dev/null
+          fi
